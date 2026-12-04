@@ -108,12 +108,14 @@ export async function listMembers(db: Queryable, accountId: string): Promise<Mem
   return rows.map((row) => ({ personId: row.person_id, email: row.email, role: row.role }));
 }
 
-export async function addMember(db: Queryable, accountId: string, personId: string, role: Role): Promise<void> {
-  await db.query('INSERT INTO memberships (account_id, person_id, role) VALUES ($1, $2, $3)', [
-    accountId,
-    personId,
-    role,
-  ]);
+/** Adds a member. False when the person is already a member of the account. */
+export async function addMember(db: Queryable, accountId: string, personId: string, role: Role): Promise<boolean> {
+  const rows = await db.query(
+    `INSERT INTO memberships (account_id, person_id, role) VALUES ($1, $2, $3)
+     ON CONFLICT (account_id, person_id) DO NOTHING RETURNING person_id`,
+    [accountId, personId, role],
+  );
+  return rows.length > 0;
 }
 
 export async function setMemberRole(db: Queryable, accountId: string, personId: string, role: Role): Promise<void> {

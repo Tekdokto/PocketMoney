@@ -33,12 +33,14 @@ export interface TestContext {
   app: FastifyInstance;
   /** Every email the API sent, oldest first. */
   sent: EmailMessage[];
+  /** While true, every email send fails. */
+  email: { failing: boolean };
   /** The clock the API reads; tests move it. */
   clock: { now: Date };
   person(name: string): Person;
   /** An account with an owner, a sharing adult and a viewer already members of it. */
   seedAccount(name?: string): Promise<{ account: Account; owner: Person; sharingAdult: Person; viewer: Person }>;
-  addMember(accountId: string, person: Person, role: Role): Promise<void>;
+  addMember(accountId: string, person: Person, role: Role): Promise<boolean>;
   auth(person: Person): { authorization: string };
 }
 
@@ -48,6 +50,7 @@ export async function setup(): Promise<TestContext> {
   const db = await testDb();
   await migrate(db);
   const sent: EmailMessage[] = [];
+  const email = { failing: false };
   const clock = { now: new Date('2026-12-04T12:00:00Z') };
   const people = new Map<string, Person>();
 
@@ -56,10 +59,15 @@ export async function setup(): Promise<TestContext> {
     authenticator: {
       async authenticate(token) {
         const person = people.get(token);
-        return person ? { personId: person.personId, email: person.email } : null;
+        return person ? { personId: person.personId, email: person.email, emailVerified: person.emailVerified } : null;
       },
     },
-    email: { send: async (message) => void sent.push(message) },
+    email: {
+      send: async (message) => {
+        if (email.failing) throw new Error('Email service unavailable');
+        sent.push(message);
+      },
+    },
     appBaseUrl: APP_BASE_URL,
     now: () => clock.now,
   });
@@ -67,7 +75,7 @@ export async function setup(): Promise<TestContext> {
   let counter = 0;
   const person = (name: string): Person => {
     counter += 1;
-    const p = { personId: `sub-${name}-${counter}`, email: `${name}.${counter}@example.com`, token: `token-${name}-${counter}` };
+    const p = { personId: `sub-${name}-${counter}`, email: `${name}.${counter}@example.com`, token: `token-${name}-${counter}`, emailVerified: true };
     people.set(p.token, p);
     return p;
   };
@@ -76,11 +84,12 @@ export async function setup(): Promise<TestContext> {
     db,
     app,
     sent,
+    email,
     clock,
     person,
     async addMember(accountId, member, role) {
       await upsertPerson(db, member.personId, member.email);
-      await addMember(db, accountId, member.personId, role);
+      return addMember(db, accountId, member.personId, role);
     },
     async seedAccount(name = 'Family savings') {
       const owner = person('owner');

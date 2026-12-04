@@ -8,7 +8,7 @@ CREATE TABLE invitations (
   token_hash text NOT NULL UNIQUE,
   sender_id text NOT NULL REFERENCES people (id),
   sent_at timestamptz NOT NULL,
-  status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted')),
+  status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted', 'cancelled')),
   accepted_by text REFERENCES people (id),
   accepted_at timestamptz
 );

@@ -5,11 +5,14 @@ import { ApiError } from '../errors.js';
 import {
   alreadyMember,
   assertOpen,
+  cancelPendingInvitations,
+  deleteInvitation,
   emailBelongsToMember,
   expiresAt,
   findInvitationByToken,
   hashToken,
   insertInvitation,
+  invitationForAnotherEmail,
   invitationUsed,
   markAccepted,
   newInvitationToken,
@@ -56,16 +59,17 @@ export const invitationRoutes =
         const account = await getAccount(deps.db, accountId);
         const token = newInvitationToken();
         const sentAt = deps.now();
-        // The invitation is stored only if its email goes out.
-        const invitation = await deps.db.transaction(async (tx) => {
-          const row = await insertInvitation(tx, {
+        // The invitation is stored first, so the emailed link always works. If the
+        // email cannot be sent, the invitation is deleted again.
+        const invitation = await insertInvitation(deps.db, {
             accountId,
             email,
             role,
             tokenHash: hashToken(token),
             senderId: identity.personId,
-            sentAt,
-          });
+          sentAt,
+        });
+        try {
           const link = `${deps.appBaseUrl}/invitations/${encodeURIComponent(token)}`;
           const roleName = role === 'sharing_adult' ? 'a sharing adult' : 'a viewer';
           await deps.email.send({
@@ -79,8 +83,10 @@ export const invitationRoutes =
               'The invitation expires in 14 days.',
             ].join('\n'),
           });
-          return row;
-        });
+        } catch (err) {
+          await deleteInvitation(deps.db, invitation.id);
+          throw err;
+        }
 
         return reply.status(201).send({
           invitation: { id: invitation.id, email, role, sentAt, expiresAt: expiresAt(sentAt) },
@@ -111,11 +117,17 @@ export const invitationRoutes =
       const identity = requireIdentity(request);
       const now = deps.now();
       const invitation = assertOpen(await findInvitationByToken(deps.db, request.params.token), now);
+      // Only the invited address may accept, and only once the identity provider verified it.
+      if (!identity.emailVerified || normaliseEmail(identity.email) !== invitation.email) {
+        throw invitationForAnotherEmail();
+      }
       if (await findRole(deps.db, invitation.accountId, identity.personId)) throw alreadyMember();
 
       await deps.db.transaction(async (tx) => {
         if (!(await markAccepted(tx, invitation.id, identity.personId, now))) throw invitationUsed();
-        await addMember(tx, invitation.accountId, identity.personId, invitation.role);
+        // A concurrent accept may have added this person since the check above.
+        if (!(await addMember(tx, invitation.accountId, identity.personId, invitation.role))) throw alreadyMember();
+        await cancelPendingInvitations(tx, invitation.accountId, invitation.email);
       });
       return { account: { id: invitation.accountId, name: invitation.accountName, role: invitation.role } };
     });

@@ -14,7 +14,7 @@ export interface Invitation {
   role: InvitableRole;
   senderEmail: string;
   sentAt: Date;
-  status: 'pending' | 'accepted';
+  status: 'pending' | 'accepted' | 'cancelled';
 }
 
 export const newInvitationToken = (): string => randomBytes(32).toString('base64url');
@@ -32,6 +32,10 @@ export const invitationNotFound = () => new ApiError(404, 'invitation_not_found'
 export const invitationExpired = () =>
   new ApiError(410, 'invitation_expired', 'This invitation has expired. Ask the account owner for a new one.');
 export const invitationUsed = () => new ApiError(410, 'invitation_used', 'This invitation has already been used.');
+export const invitationCancelled = () =>
+  new ApiError(410, 'invitation_cancelled', 'This invitation is no longer valid. Ask the account owner for a new one.');
+export const invitationForAnotherEmail = () =>
+  new ApiError(403, 'invitation_email_mismatch', 'This invitation was sent to a different email address.');
 export const alreadyMember = () =>
   new ApiError(409, 'already_member', 'That email address already belongs to a member of this account.');
 
@@ -66,7 +70,7 @@ export async function findInvitationByToken(db: Queryable, token: string): Promi
     role: InvitableRole;
     sender_email: string;
     sent_at: Date | string;
-    status: 'pending' | 'accepted';
+    status: 'pending' | 'accepted' | 'cancelled';
   }>(
     `SELECT i.id, i.account_id, a.name AS account_name, i.email, i.role, p.email AS sender_email, i.sent_at, i.status
      FROM invitations i
@@ -101,7 +105,24 @@ export async function markAccepted(db: Queryable, invitationId: string, personId
 /** The invitation an unexpired, unused token names, or the error that refuses it. */
 export function assertOpen(invitation: Invitation | null, now: Date): Invitation {
   if (!invitation) throw invitationNotFound();
+  if (invitation.status === 'cancelled') throw invitationCancelled();
   if (invitation.status !== 'pending') throw invitationUsed();
   if (isExpired(invitation, now)) throw invitationExpired();
   return invitation;
+}
+
+export async function deleteInvitation(db: Queryable, invitationId: string): Promise<void> {
+  await db.query('DELETE FROM invitations WHERE id = $1', [invitationId]);
+}
+
+/**
+ * Cancels the account's pending invitations to an email address, so a person
+ * who joined, left or was removed cannot use a leftover link to get back in.
+ */
+export async function cancelPendingInvitations(db: Queryable, accountId: string, email: string): Promise<void> {
+  await db.query(
+    `UPDATE invitations SET status = 'cancelled'
+     WHERE account_id = $1 AND email = $2 AND status = 'pending'`,
+    [accountId, normaliseEmail(email)],
+  );
 }

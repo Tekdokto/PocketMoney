@@ -302,3 +302,133 @@ describe('an invitation is for an adult role only', () => {
     });
   }
 });
+
+describe('only the invited address can use an invitation', () => {
+  it('[AC-MEM-001.2] a signed-in person with a different email cannot accept and is not added', async () => {
+    const ctx = await setup();
+    const { account, owner } = await ctx.seedAccount();
+    const invitee = ctx.person('invitee');
+    const stranger = ctx.person('stranger');
+    const token = await inviteAndGetToken(ctx, account.id, owner, invitee.email, 'sharing_adult');
+
+    const res = await accept(ctx, token, stranger);
+
+    expect(res.statusCode).toBe(403);
+    expect(res.json().error.code).toBe('invitation_email_mismatch');
+    expect(await roleOf(ctx, account.id, stranger.personId)).toBeNull();
+    expect((await accept(ctx, token, invitee)).statusCode).toBe(200);
+  });
+
+  it('[AC-MEM-001.2] the invitee cannot accept while their email is unverified', async () => {
+    const ctx = await setup();
+    const { account, owner } = await ctx.seedAccount();
+    const invitee = ctx.person('invitee');
+    invitee.emailVerified = false;
+    const token = await inviteAndGetToken(ctx, account.id, owner, invitee.email, 'viewer');
+
+    const res = await accept(ctx, token, invitee);
+
+    expect(res.statusCode).toBe(403);
+    expect(await roleOf(ctx, account.id, invitee.personId)).toBeNull();
+  });
+
+  it('[AC-MEM-001.2] the invitee email matches regardless of letter case', async () => {
+    const ctx = await setup();
+    const { account, owner } = await ctx.seedAccount();
+    const invitee = ctx.person('invitee');
+    const token = await inviteAndGetToken(ctx, account.id, owner, invitee.email.toUpperCase(), 'viewer');
+
+    expect((await accept(ctx, token, invitee)).statusCode).toBe(200);
+  });
+});
+
+describe('a leftover invitation cannot bring a person back', () => {
+  it('[AC-MEM-003.1] a removed member cannot rejoin with a second unused invitation', async () => {
+    const ctx = await setup();
+    const { account, owner } = await ctx.seedAccount();
+    const invitee = ctx.person('invitee');
+    const first = await inviteAndGetToken(ctx, account.id, owner, invitee.email, 'viewer');
+    const second = await inviteAndGetToken(ctx, account.id, owner, invitee.email, 'sharing_adult');
+    expect((await accept(ctx, first, invitee)).statusCode).toBe(200);
+
+    const removed = await ctx.app.inject({
+      method: 'DELETE',
+      url: `/accounts/${account.id}/members/${invitee.personId}`,
+      headers: ctx.auth(owner),
+    });
+    expect(removed.statusCode).toBe(204);
+
+    const res = await accept(ctx, second, invitee);
+    expect(res.statusCode).toBe(410);
+    expect(res.json().error.code).toBe('invitation_cancelled');
+    expect(await roleOf(ctx, account.id, invitee.personId)).toBeNull();
+  });
+
+  it('[AC-MEM-003.4] a viewer who left cannot rejoin as a sharing adult with an unused invitation', async () => {
+    const ctx = await setup();
+    const { account, owner, viewer } = await ctx.seedAccount();
+    await ctx.db.query('DELETE FROM memberships WHERE account_id = $1 AND person_id = $2', [account.id, viewer.personId]);
+    const token = await inviteAndGetToken(ctx, account.id, owner, viewer.email, 'sharing_adult');
+    await ctx.addMember(account.id, viewer, 'viewer');
+
+    const left = await ctx.app.inject({ method: 'POST', url: `/accounts/${account.id}/leave`, headers: ctx.auth(viewer) });
+    expect(left.statusCode).toBe(204);
+
+    expect((await accept(ctx, token, viewer)).statusCode).toBe(410);
+    expect(await roleOf(ctx, account.id, viewer.personId)).toBeNull();
+  });
+});
+
+describe('invitation edge cases answer with the right error', () => {
+  it('[AC-MEM-001.1] when the email cannot be sent, no invitation is stored', async () => {
+    const ctx = await setup();
+    const { account, owner } = await ctx.seedAccount();
+    ctx.email.failing = true;
+
+    const res = await invite(ctx, account.id, owner, 'someone@example.com', 'viewer');
+
+    expect(res.statusCode).toBe(500);
+    expect(await invitationCount(ctx)).toBe(0);
+  });
+
+  it('[AC-MEM-001.6] accepting when already added by another invitation answers already_member', async () => {
+    const ctx = await setup();
+    const { account, owner } = await ctx.seedAccount();
+    const invitee = ctx.person('invitee');
+    const token = await inviteAndGetToken(ctx, account.id, owner, invitee.email, 'viewer');
+    // The person joins between the member check and the insert, as a concurrent accept would.
+    await ctx.db.query(`CREATE FUNCTION add_racer() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN INSERT INTO memberships (account_id, person_id, role) VALUES (NEW.account_id, '${invitee.personId}', 'viewer'); RETURN NEW; END $$`);
+    await ctx.db.query('CREATE TRIGGER racer AFTER UPDATE ON invitations FOR EACH ROW EXECUTE FUNCTION add_racer()');
+
+    const res = await accept(ctx, token, invitee);
+
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error.code).toBe('already_member');
+  });
+
+  it('[AC-MEM-001.7] a malformed account id answers account_not_found, not a server error', async () => {
+    const ctx = await setup();
+    const { owner } = await ctx.seedAccount();
+
+    const res = await invite(ctx, 'not-a-uuid', owner, 'someone@example.com', 'viewer');
+
+    expect(res.statusCode).toBe(404);
+    expect(res.json().error.code).toBe('account_not_found');
+  });
+
+  it('[AC-MEM-001.7] a sharing adult with an invalid body is refused for their role before validation', async () => {
+    const ctx = await setup();
+    const { account, sharingAdult } = await ctx.seedAccount();
+
+    const res = await ctx.app.inject({
+      method: 'POST',
+      url: `/accounts/${account.id}/invitations`,
+      headers: ctx.auth(sharingAdult),
+      payload: {},
+    });
+
+    expect(res.statusCode).toBe(403);
+    expect(res.json().error.code).toBe('role_forbidden');
+  });
+});

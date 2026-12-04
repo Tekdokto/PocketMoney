@@ -2,6 +2,7 @@ import type { FastifyPluginAsync } from 'fastify';
 import type { AppDeps } from '../app.js';
 import { ApiError, roleForbidden } from '../errors.js';
 import { requireIdentity } from '../access.js';
+import { cancelPendingInvitations } from '../invitations.js';
 import { deleteMembership, listMembers, setMemberRole } from '../memberships.js';
 import { INVITABLE_ROLES, isInvitableRole } from '../roles.js';
 
@@ -65,6 +66,7 @@ export const memberRoutes =
           throw new ApiError(400, 'member_not_removable', `The ${target.role} cannot be removed here.`);
         }
         await deleteMembership(deps.db, accountId, personId);
+        await cancelPendingInvitations(deps.db, accountId, target.email);
         return reply.status(204).send();
       },
     );
@@ -79,7 +81,9 @@ export const memberRoutes =
           throw new ApiError(400, 'owner_cannot_leave', 'The owner cannot leave the account.');
         }
         if (request.role !== 'sharing_adult' && request.role !== 'viewer') throw roleForbidden();
-        await deleteMembership(deps.db, accountId, requireIdentity(request).personId);
+        const identity = requireIdentity(request);
+        await deleteMembership(deps.db, accountId, identity.personId);
+        await cancelPendingInvitations(deps.db, accountId, identity.email);
         return reply.status(204).send();
       },
     );

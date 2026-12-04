@@ -27,6 +27,8 @@ declare module 'fastify' {
 
 export const ACCOUNT_ROUTE_PREFIX = '/accounts/:accountId';
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export function isAccountRoute(url: string): boolean {
   return url === ACCOUNT_ROUTE_PREFIX || url.startsWith(`${ACCOUNT_ROUTE_PREFIX}/`);
 }
@@ -54,13 +56,16 @@ export function registerAccess(app: FastifyInstance, deps: AppDeps): void {
     const check = async (request: FastifyRequest) => {
       const identity = requireIdentity(request);
       const { accountId } = request.params as { accountId: string };
+      // An id that cannot be an account id names no account; the database would reject it.
+      if (!UUID_PATTERN.test(accountId)) throw accountNotFound();
       const role = await findRole(deps.db, accountId, identity.personId);
       if (!role) throw accountNotFound();
       if (access !== 'member' && !roleMay(role, access)) throw roleForbidden();
       request.role = role;
     };
-    const existing = route.preHandler ? [route.preHandler].flat() : [];
-    route.preHandler = [check, ...existing];
+    // preValidation, so a refused role is answered before any body is validated.
+    const existing = route.preValidation ? [route.preValidation].flat() : [];
+    route.preValidation = [check, ...existing];
   });
 
   app.addHook('onRequest', async (request) => {
