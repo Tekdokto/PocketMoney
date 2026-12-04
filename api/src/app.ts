@@ -5,6 +5,7 @@ import type { Db } from './db.js';
 import type { EmailSender } from './email.js';
 import { ApiError } from './errors.js';
 import { accountRoutes } from './routes/accounts.js';
+import { invitationRoutes } from './routes/invitations.js';
 import { memberRoutes } from './routes/members.js';
 
 export interface AppDeps {
@@ -33,5 +34,6 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   registerAccess(app, deps);
   await app.register(accountRoutes(deps));
   await app.register(memberRoutes(deps));
+  await app.register(invitationRoutes(deps));
   return app;
 }
