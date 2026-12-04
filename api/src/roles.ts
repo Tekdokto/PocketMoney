@@ -19,6 +19,15 @@ export const ACTIONS = {
   removeMember: ['owner'],
   changeMember: ['owner'],
   deleteAccount: ['owner'],
+  // Account data. A viewer writes nothing. Age permissions and the handover age
+  // are the owner's alone (DEC-MEM-01). The write routes of each feature
+  // declare one of these as their config.access.
+  writeHolding: ['owner', 'sharing_adult'],
+  writeGoal: ['owner', 'sharing_adult'],
+  writeContribution: ['owner', 'sharing_adult'],
+  writeAccountSetting: ['owner', 'sharing_adult'],
+  writeKidAgePermission: ['owner'],
+  writeHandoverAge: ['owner'],
 } as const satisfies Record<string, readonly Role[]>;
 
 export type Action = keyof typeof ACTIONS;
